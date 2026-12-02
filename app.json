@@ -58,6 +58,14 @@
           "organization": "securl",
           "project": "header-watch"
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": false
+          }
+        }
       ]
     ],
     "experiments": {
