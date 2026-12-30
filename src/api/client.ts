@@ -3,7 +3,7 @@ import EventSource from 'react-native-sse';
 import * as Application from 'expo-application';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import type { ScanResult } from '../types';
 import {
@@ -53,14 +53,47 @@ async function cryptoToken(): Promise<string> {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function getOwnerToken(): Promise<string> {
-  if (cachedOwnerToken) return cachedOwnerToken;
+// Readable from the first unlock after a restart, not only while unlocked: background
+// checks run on a locked phone and need the same identity the user registered with.
+// (keychainAccessible is iOS-only; Android ignores it.)
+const OWNER_TOKEN_OPTIONS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+};
+
+let ownerTokenInFlight: Promise<string> | null = null;
+
+// Concurrent first calls share one lookup. Without this, a fresh install could mint
+// two tokens and register push under the one that was then overwritten.
+function getOwnerToken(): Promise<string> {
+  if (cachedOwnerToken) return Promise.resolve(cachedOwnerToken);
+  ownerTokenInFlight ??= loadOwnerToken().finally(() => {
+    ownerTokenInFlight = null;
+  });
+  return ownerTokenInFlight;
+}
+
+async function loadOwnerToken(): Promise<string> {
   // 1 — secure storage (iOS Keychain / Android Keystore)
+  let secure: string | null = null;
   try {
-    const secure = await SecureStore.getItemAsync(OWNER_TOKEN_KEY);
-    if (secure) { cachedOwnerToken = secure; return secure; }
+    secure = await SecureStore.getItemAsync(OWNER_TOKEN_KEY);
   } catch {
-    // SecureStore unavailable — fall through.
+    // A failed read is NOT a missing token. On a locked iPhone the item exists but
+    // cannot be read, and minting here would split this install into two owners.
+    // Fail this call instead; nothing is cached, so the next one retries. In the
+    // foreground the Keychain is readable, so a failure there is permanent and we
+    // fall through rather than leave the app unusable.
+    if (Platform.OS === 'ios' && AppState.currentState !== 'active') {
+      throw new Error('Owner token is not readable while the device is locked.');
+    }
+  }
+  if (secure) {
+    cachedOwnerToken = secure;
+    // Move tokens saved by older versions to the setting above. Best-effort.
+    if (Platform.OS === 'ios') {
+      SecureStore.setItemAsync(OWNER_TOKEN_KEY, secure, OWNER_TOKEN_OPTIONS).catch(() => {});
+    }
+    return secure;
   }
   // 2 — migrate a pre-existing AsyncStorage token so existing installs keep their
   //     server-side registration (scans / notification device / monitoring targets).
@@ -68,21 +101,18 @@ async function getOwnerToken(): Promise<string> {
     const legacy = await AsyncStorage.getItem(LEGACY_OWNER_TOKEN_KEY);
     if (legacy) {
       cachedOwnerToken = legacy;
-      await SecureStore.setItemAsync(OWNER_TOKEN_KEY, legacy).catch(() => {});
+      await SecureStore.setItemAsync(OWNER_TOKEN_KEY, legacy, OWNER_TOKEN_OPTIONS).catch(() => {});
       await AsyncStorage.removeItem(LEGACY_OWNER_TOKEN_KEY).catch(() => {});
       return legacy;
     }
   } catch {
     // Fall through and mint a fresh token.
   }
-  // 3 — fresh install: mint a crypto-random token
+  // 3 — fresh install: mint a crypto-random token. If saving fails it still works
+  //     for this session, it just won't persist.
   const token = await cryptoToken();
   cachedOwnerToken = token;
-  try {
-    await SecureStore.setItemAsync(OWNER_TOKEN_KEY, token);
-  } catch {
-    // Non-fatal: token still works for this session, just won't persist.
-  }
+  await SecureStore.setItemAsync(OWNER_TOKEN_KEY, token, OWNER_TOKEN_OPTIONS).catch(() => {});
   return token;
 }
 

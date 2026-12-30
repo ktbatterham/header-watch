@@ -5,8 +5,10 @@ import { registerDevice, registerAndroidDevice, getNotificationFeatures } from '
 import type { DriftEvent } from '../types';
 
 const APP_ID = 'com.ktbatterham.headerwatch';
-const REGISTERED_TOKEN_KEY = 'hw:registered-apns-token';
-const REGISTERED_FCM_TOKEN_KEY = 'hw:registered-fcm-token';
+// `-v2` makes every install register once more after updating. Older versions could
+// register push under a stray owner token, then skip it forever as already done.
+const REGISTERED_TOKEN_KEY = 'hw:registered-apns-token-v2';
+const REGISTERED_FCM_TOKEN_KEY = 'hw:registered-fcm-token-v2';
 const ANDROID_FCM_CAPABILITY = 'android-fcm-push-v1';
 
 export async function requestNotificationPermissions(): Promise<boolean> {
