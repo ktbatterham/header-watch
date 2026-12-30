@@ -4,6 +4,7 @@ import {
   addWatch,
   updateWatch,
   removeWatch,
+  setWatchServerId,
 } from '../storage/watches';
 import { claimSnapshot, removeSnapshotsForWatch } from '../storage/snapshots';
 import { removeEventsForWatch } from '../storage/events';
@@ -13,6 +14,7 @@ import {
   fetchMonitoringStatus,
   type ServerTargetStatus,
 } from '../api/client';
+import { claimRegistrationAttempt } from '../lib/serverRegistration';
 import type { WatchTarget } from '../types';
 
 const APP_ID = 'com.ktbatterham.headerwatch';
@@ -27,6 +29,24 @@ function hostFromUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+// Register any watch that has no server target yet, including ones whose earlier
+// attempt failed. Returns true if any stored watch changed.
+async function registerMissing(data: WatchTarget[]): Promise<boolean> {
+  let changed = false;
+  for (const w of data) {
+    if (!claimRegistrationAttempt(w)) continue;
+    const serverTargetId = await createMonitoringTarget(w.url, 'daily', APP_ID);
+    if (!serverTargetId && w.serverTargetId === null) continue; // still failing
+    if (serverTargetId && !(await loadWatches()).some((x) => x.id === w.id)) {
+      await deleteMonitoringTarget(serverTargetId); // removed while registering
+      continue;
+    }
+    await setWatchServerId(w.id, serverTargetId ?? null);
+    changed = true;
+  }
+  return changed;
 }
 
 export function useWatches() {
@@ -49,21 +69,19 @@ export function useWatches() {
   }, []);
 
   const refresh = useCallback(async () => {
-    let data = await loadWatches();
+    const data = await loadWatches();
     setWatches(data);
     setLoading(false);
-    // Backfill server monitoring for watches added before Phase 2 (best-effort,
-    // once each — undefined means never attempted).
-    const missing = data.filter((w) => w.serverTargetId === undefined);
-    if (missing.length > 0) {
-      for (const w of missing) {
-        const serverTargetId = await createMonitoringTarget(w.url, 'daily', APP_ID);
-        await updateWatch({ ...w, serverTargetId: serverTargetId ?? null });
-      }
-      data = await loadWatches();
-      setWatches(data);
-    }
     loadServerStatus(data);
+    // Not awaited: with no connection this must not hold up the list or saving a watch.
+    registerMissing(data)
+      .then(async (changed) => {
+        if (!changed) return;
+        const updated = await loadWatches();
+        setWatches(updated);
+        loadServerStatus(updated);
+      })
+      .catch(() => {});
   }, [loadServerStatus]);
 
   useEffect(() => {
@@ -85,6 +103,7 @@ export function useWatches() {
         hasAlert: false,
         checkIntervalHours: 24,
       };
+      claimRegistrationAttempt(watch); // registered below; keep refresh() off it
       await addWatch(watch);
       // Re-parent the baseline snapshot (captured under '__pending__' before the
       // watch id existed) so it appears in this watch's history and can't be
@@ -94,7 +113,7 @@ export function useWatches() {
       // even when the app is closed. Best-effort — the local checker still runs.
       const serverTargetId = await createMonitoringTarget(normalized, 'daily', APP_ID);
       const stored: WatchTarget = { ...watch, serverTargetId: serverTargetId ?? null };
-      await updateWatch(stored);
+      await setWatchServerId(watch.id, stored.serverTargetId ?? null);
       await refresh();
       return stored;
     },
