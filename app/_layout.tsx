@@ -10,6 +10,7 @@ import {
 } from '../src/notifications';
 import { registerBackgroundFetch } from '../src/tasks/background';
 import { loadWatches } from '../src/storage/watches';
+import { applyAndroidClientIdentity } from '../src/api/client';
 import { colors } from '../src/theme';
 import { View } from 'react-native';
 import { useOnboarding } from '../src/onboarding/useOnboarding';
@@ -34,6 +35,12 @@ function RootLayout() {
 
   useEffect(() => {
     configureNotificationHandler();
+  }, []);
+
+  // Android only, telemetry only: report as the Android client once the backend
+  // advertises support. See applyAndroidClientIdentity.
+  useEffect(() => {
+    applyAndroidClientIdentity().catch(() => {});
   }, []);
 
   // Ask for notification permission + register background/push only AFTER
