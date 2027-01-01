@@ -8,6 +8,7 @@ import {
   RefreshControl,
   ActivityIndicator,
   Alert,
+  AppState,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,6 +21,7 @@ import { haptics } from '../../src/haptics';
 import { WatchRow } from '../../src/components/WatchRow';
 import { EcosystemCard } from '../../src/components/EcosystemCard';
 import { getBackgroundFetchStatus } from '../../src/tasks/background';
+import { checkDueWatches } from '../../src/tasks/checkDue';
 import { deriveAttention, attentionFromServer } from '../../src/lib/attention';
 
 export default function WatchesScreen() {
@@ -66,17 +68,29 @@ export default function WatchesScreen() {
     fetchMonitoringAttention().then(setAttentionServer).catch(() => {});
   }, []);
 
+  // Not awaited: each check is a scan, and the list should show straight away.
+  const refreshAndCatchUp = useCallback(async () => {
+    await refresh();
+    checkDueWatches(refresh).catch(() => {});
+  }, [refresh]);
+
+  // Screen focus does not fire when a suspended app is reopened, so also listen for
+  // the app itself becoming active.
   useFocusEffect(
     useCallback(() => {
-      refresh();
-    }, [refresh]),
+      refreshAndCatchUp();
+      const sub = AppState.addEventListener('change', (state) => {
+        if (state === 'active') refreshAndCatchUp();
+      });
+      return () => sub.remove();
+    }, [refreshAndCatchUp]),
   );
 
   const handleRefresh = async () => {
     setRefreshing(true);
     fetchMonitoringHealth().then(setHealth); // fire-and-forget alongside the list refresh
     fetchMonitoringAttention().then(setAttentionServer).catch(() => {}); // ditto
-    await refresh();
+    await refreshAndCatchUp();
     setRefreshing(false);
   };
 

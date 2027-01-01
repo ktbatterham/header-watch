@@ -3,6 +3,7 @@ import {
   loadWatches,
   addWatch,
   updateWatch,
+  patchWatch,
   removeWatch,
   setWatchServerId,
 } from '../storage/watches';
@@ -146,7 +147,7 @@ export function useWatches() {
       // not have loaded yet when a detail screen calls this right after mount.
       const w = (await loadWatches()).find((x) => x.id === id);
       if (w && w.hasAlert) {
-        await updateWatch({ ...w, hasAlert: false });
+        await patchWatch(id, { hasAlert: false });
         await refresh();
       }
     },

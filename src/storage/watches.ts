@@ -33,6 +33,15 @@ export function updateWatch(updated: WatchTarget): Promise<void> {
   });
 }
 
+// Saves only the given fields, so a slow check and an edit made while it runs
+// (interval, baseline, server registration) cannot undo each other.
+export function patchWatch(id: string, fields: Partial<WatchTarget>): Promise<void> {
+  return withLock(async () => {
+    const existing = await loadWatches();
+    await saveWatches(existing.map((w) => (w.id === id ? { ...w, ...fields } : w)));
+  });
+}
+
 export function removeWatch(id: string): Promise<void> {
   return withLock(async () => {
     const existing = await loadWatches();

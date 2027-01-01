@@ -23,7 +23,7 @@ import { useWatches } from '../../src/hooks/useWatches';
 import { haptics } from '../../src/haptics';
 import { openScanHandoff, shareWatchUrl } from '../../src/lib/webHandoff';
 import { scheduleDriftNotification } from '../../src/notifications';
-import { updateWatch } from '../../src/storage/watches';
+import { patchWatch } from '../../src/storage/watches';
 import { SectionCard } from '../../src/components/SectionCard';
 import { GradeBadge } from '../../src/components/GradeBadge';
 import { HeaderDiff } from '../../src/components/HeaderDiff';
@@ -439,9 +439,8 @@ export default function WatchDetailScreen() {
                   watch.checkIntervalHours === hrs && styles.intervalBtnActive,
                 ]}
                 onPress={async () => {
-                  const updated = { ...watch, checkIntervalHours: hrs };
-                  await updateWatch(updated);
-                  setWatch(updated);
+                  await patchWatch(watch.id, { checkIntervalHours: hrs });
+                  setWatch({ ...watch, checkIntervalHours: hrs });
                 }}
                 activeOpacity={0.8}
                 accessibilityRole="button"

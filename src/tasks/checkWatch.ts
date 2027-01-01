@@ -3,9 +3,9 @@
  * background fetch task (no React dependency).
  */
 import { scanUrl } from '../api/client';
-import { addSnapshot, getSnapshotById, setBaseline } from '../storage/snapshots';
+import { addSnapshot, getSnapshotById, getSnapshotsForWatch, setBaseline } from '../storage/snapshots';
 import { addEvent } from '../storage/events';
-import { updateWatch } from '../storage/watches';
+import { loadWatches, patchWatch } from '../storage/watches';
 import type {
   WatchTarget,
   HeaderSnapshot,
@@ -59,6 +59,21 @@ function diffHeaders(
   return { added, removed, changed };
 }
 
+// True when two diffs describe the same change. Values are left out because some,
+// such as CSP nonces, differ on every response.
+function sameDrift(
+  a: ReturnType<typeof diffHeaders>,
+  b: ReturnType<typeof diffHeaders>,
+): boolean {
+  const key = (d: ReturnType<typeof diffHeaders>) =>
+    JSON.stringify([
+      [...d.added].sort(),
+      [...d.removed].sort(),
+      d.changed.map((c) => `${c.name}:${c.currentStatus}`).sort(),
+    ]);
+  return key(a) === key(b);
+}
+
 function driftSeverity(
   scoreDelta: number,
   removedCount: number,
@@ -78,8 +93,14 @@ export interface CheckResult {
 /**
  * Scan a watch target, diff against its baseline, persist results.
  * Returns the new snapshot and any drift event detected.
+ *
+ * With `repeatKnownDrift: false`, drift that the previous check already found is not
+ * recorded or flagged again.
  */
-export async function checkWatch(watch: WatchTarget): Promise<CheckResult> {
+export async function checkWatch(
+  watch: WatchTarget,
+  { repeatKnownDrift = true }: { repeatKnownDrift?: boolean } = {},
+): Promise<CheckResult> {
   const result = await scanUrl(watch.url);
 
   const snapshot: HeaderSnapshot = {
@@ -92,10 +113,14 @@ export async function checkWatch(watch: WatchTarget): Promise<CheckResult> {
     isBaseline: false,
   };
 
+  // A scan can take a while: use the watch as it is now, not as it was at the start.
+  const stored = (await loadWatches()).find((w) => w.id === watch.id);
+  if (!stored) return { snapshot, driftEvent: null }; // removed while scanning
+
+  const previous = (await getSnapshotsForWatch(watch.id))[0];
   await addSnapshot(snapshot);
 
-  const updatedWatch: WatchTarget = {
-    ...watch,
+  const updated: Partial<WatchTarget> = {
     lastCheckedAt: snapshot.capturedAt,
     lastGrade: snapshot.grade,
     lastScore: snapshot.score,
@@ -103,14 +128,19 @@ export async function checkWatch(watch: WatchTarget): Promise<CheckResult> {
 
   let driftEvent: DriftEvent | null = null;
 
-  if (watch.baselineSnapshotId) {
-    const baseline = await getSnapshotById(watch.baselineSnapshotId);
+  if (stored.baselineSnapshotId) {
+    const baseline = await getSnapshotById(stored.baselineSnapshotId);
     if (baseline && baseline.headers.length > 0) {
-      const { added, removed, changed } = diffHeaders(baseline.headers, snapshot.headers);
+      const diff = diffHeaders(baseline.headers, snapshot.headers);
+      const { added, removed, changed } = diff;
       const scoreDelta = snapshot.score - baseline.score;
       const hasChanges = added.length > 0 || removed.length > 0 || changed.length > 0;
+      const known =
+        !repeatKnownDrift &&
+        previous !== undefined &&
+        sameDrift(diffHeaders(baseline.headers, previous.headers), diff);
 
-      if (hasChanges) {
+      if (hasChanges && !known) {
         driftEvent = {
           id: makeId(),
           watchId: watch.id,
@@ -128,12 +158,12 @@ export async function checkWatch(watch: WatchTarget): Promise<CheckResult> {
         };
 
         await addEvent(driftEvent);
-        updatedWatch.hasAlert = true;
+        updated.hasAlert = true;
       }
     }
   }
 
-  await updateWatch(updatedWatch);
+  await patchWatch(watch.id, updated);
   return { snapshot, driftEvent };
 }
 
@@ -151,5 +181,5 @@ export function isDue(watch: WatchTarget): boolean {
  */
 export async function rebaselineWatch(watch: WatchTarget, snapshotId: string): Promise<void> {
   await setBaseline(watch.id, snapshotId);
-  await updateWatch({ ...watch, baselineSnapshotId: snapshotId, hasAlert: false });
+  await patchWatch(watch.id, { baselineSnapshotId: snapshotId, hasAlert: false });
 }
